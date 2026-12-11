@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dashboard Stok</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<style>
+*{box-sizing:border-box}
+body{margin:0;font-family:Segoe UI,Arial,sans-serif;background:#f1f6f6;color:#123}
+header{background:#0f766e;color:#fff;padding:16px;display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between}
+h1{margin:0;font-size:20px}
+main{padding:16px}
+.bar{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px}
+select,input,button,.file{padding:8px 10px;border:1px solid #b7d3d0;border-radius:8px;background:#fff;color:#123;font:inherit;font-size:14px}
+button,.file{cursor:pointer}
+input[type=number]{width:70px}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px;margin-bottom:12px}
+.card{background:#fff;border-radius:12px;padding:14px;display:flex;gap:12px;align-items:center;box-shadow:0 1px 4px #0001;cursor:pointer;border:2px solid transparent}
+.card.on{border-color:#0f766e}
+.donut{width:62px;height:62px;border-radius:50%;display:grid;place-items:center;flex:none}
+.donut span{width:44px;height:44px;border-radius:50%;background:#fff;display:grid;place-items:center;font-size:12px;font-weight:700}
+.card b{font-size:22px;display:block}
+.card small{color:#567}
+.wrap{overflow:auto;max-height:70vh;background:#fff;border-radius:12px}
+table{border-collapse:collapse;width:100%;font-size:13px;white-space:nowrap}
+th,td{padding:6px 10px;border-bottom:1px solid #e5eeee;text-align:center}
+th{position:sticky;top:0;background:#dbeeec;cursor:pointer}
+td.l{text-align:left}
+.brand td{font-weight:700;background:#eef7f6;cursor:pointer}
+td.anak{padding-left:30px}
+.brand td.r1,.r1{background:#c6efce;color:#006100}
+.brand td.r2,.r2{background:#fff2cc;color:#7a5b00}
+.brand td.r3,.r3{background:#ffc7ce;color:#9c0006}
+#info{font-size:13px;color:#567;margin:8px 0}
+</style>
+</head>
+<body>
+<header>
+  <h1>Dashboard Stok &amp; Rotasi</h1>
+  <label class="file">Upload Excel <input type="file" id="file" accept=".xlsx,.xls,.xlsb,.csv" hidden></label>
+</header>
+<main>
+  <div class="bar">
+    <select id="tsh"></select>
+    <select id="toko"></select>
+    <input id="cari" placeholder="Cari tipe...">
+    <label>Target DoS <input type="number" id="target" value="35" min="1"></label>
+    <button id="export">Download Excel</button>
+  </div>
+  <div class="cards" id="cards"></div>
+  <div id="info">Silakan upload file Excel Master DoS (kolom: site_desc, order_date, Month, article_code, article_description, brand_name, Qty).</div>
+  <div class="wrap"><table><thead id="head"></thead><tbody id="body"></tbody></table></div>
+</main>
+<script>
+const HARI = 365 / 12;
+const LABEL = {1:'1. NEED STOCK', 2:'2. STOCK HABIS, PLEASE RESTOCK', 3:'3. OVER STOCK, ROTASI'};
+const WARNA = {1:'#16a34a', 2:'#eab308', 3:'#dc2626'};
+const KOLOM = [['nama','Brand / Tipe'],['sales','Sales'],['stock','Stock'],['est','Est Sales'],['dos','DoS'],['kode','Remarks'],['ideal','Qty Ideal'],['rotasi','Qty Rotation'],['sim','DoS Simulation']];
+const $ = id => document.getElementById(id);
+let data = [], filterKode = 0, urut = {k:'sales', a:-1};
+const buka = new Set();
+
+const angka = v => typeof v === 'number' ? v : Number(String(v ?? '').replace(/,/g,'').trim()) || 0;
+const aman = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
+function hitung(d, target){
+  const {stock, est} = d;
+  const dos = est > 0 ? stock / est * HARI : (stock > 0 ? Infinity : 0);
+  const kode = stock <= 0 ? 2 : (Math.round(dos) > target ? 3 : 1);
+  const ideal = stock <= 0 ? 0 : Math.round(est * target / HARI);
+  const rotasi = stock <= 0 ? Math.round(est) : ideal - stock;
+  const sim = stock > 0 && est > 0 ? target : 0;
+  return {...d, dos, kode, ideal, rotasi, sim};
+}
+
+// Format transaksi: satu baris per artikel, kolom Month = "Stock" untuk stok, selain itu penjualan
+function bacaTransaksi(rows){
+  const head = (rows[0] || []).map(c => String(c).trim().toLowerCase());
+  const ix = {kode:head.indexOf('article_code'), tipe:head.indexOf('article_description'), brand:head.indexOf('brand_name'),
+    toko:head.indexOf('site_desc'), bulan:head.indexOf('month'), tgl:head.indexOf('order_date'), qty:head.indexOf('qty')};
+  if ([ix.tipe, ix.bulan, ix.tgl, ix.qty].some(i => i < 0)) return null;
+  const stok = r => /^sto[ck]k?$/i.test(String(r[ix.bulan]).trim());
+  const tanggal = r => typeof r[ix.tgl] === 'number' ? new Date(Math.round((r[ix.tgl] - 25569) * 864e5)) : new Date(NaN);
+  const isi = rows.slice(1).filter(r => String(r[ix.tipe]).trim() && !/\bPO\b|PRE[- ]?ORDER/i.test(r[ix.tipe]));
+  const akhir = new Date(Math.max(0, ...isi.filter(r => !stok(r)).map(r => tanggal(r).getTime()).filter(Number.isFinite)));
+  const hari = akhir.getUTCDate(), jumlahHari = new Date(Date.UTC(akhir.getUTCFullYear(), akhir.getUTCMonth()+1, 0)).getUTCDate();
+  const bulanIni = r => tanggal(r).getUTCMonth() === akhir.getUTCMonth() && tanggal(r).getUTCFullYear() === akhir.getUTCFullYear();
+  const nama = new Map(), hasil = new Map();
+  for (const r of isi){
+    if (!stok(r) && !bulanIni(r)) continue;
+    const kode = String(r[ix.kode] || r[ix.tipe]).trim(), toko = String(r[ix.toko] ?? '').trim();
+    if (!nama.has(kode)) nama.set(kode, String(r[ix.tipe]).trim());
+    const d = hasil.get(toko+'|'+kode) || {tsh:'', toko, tipe:nama.get(kode), brand:String(r[ix.brand] || nama.get(kode).split(/\s+/)[0]).trim().toUpperCase(), sales:0, stock:0, est:0};
+    d[stok(r) ? 'stock' : 'sales'] += angka(r[ix.qty]);
+    hasil.set(toko+'|'+kode, d);
+  }
+  const list = [...hasil.values()].filter(d => d.sales || d.stock);
+  list.forEach(d => d.est = Math.round(Math.max(0, d.sales) / hari * jumlahHari));
+  list.keterangan = `Sales tanggal 1-${hari} (${akhir.toLocaleDateString('id-ID',{month:'long',year:'numeric',timeZone:'UTC'})}), Est Sales = Sales / ${hari} x ${jumlahHari}.`;
+  return list;
+}
+
+function bacaBaris(rows){
+  const h = rows.findIndex((r,i) => i < 20 && r.some(c => /^stock|^stok/i.test(String(c).trim())) && r.some(c => /type|tipe/i.test(String(c))));
+  if (h < 0) return null;
+  const head = rows[h].map(c => String(c).trim().toLowerCase());
+  const cari = re => head.findIndex(x => re.test(x));
+  const bulan = /^(jan|feb|mar|apr|mei|may|jun|jul|agu|aug|sep|okt|oct|nov|des|dec)[a-z]*( ?\d{2,4})?$/;
+  let iSales = -1;
+  head.forEach((x,i) => { if (bulan.test(x)) iSales = i; });
+  const ix = {tsh:cari(/^tsh/), toko:cari(/^desc|toko|store/), tipe:cari(/type 2|tipe 2/), brand:cari(/^brand|^merk|^merek/), stock:cari(/^stock|^stok/), est:cari(/^est/)};
+  if (ix.tipe < 0) ix.tipe = cari(/type|tipe/);
+  if (iSales < 0 && ix.est < 0) return null;
+  return rows.slice(h+1).map(r => {
+    const sales = angka(r[iSales >= 0 ? iSales : ix.est]);
+    const tipe = String(r[ix.tipe] ?? '').trim();
+    const brand = (String(r[ix.brand] ?? '').trim() || tipe.split(/\s+/)[0]).toUpperCase();
+    return {brand, tsh:String(r[ix.tsh] ?? '').trim(), toko:String(r[ix.toko] ?? '').trim(), tipe,
+      sales, stock:angka(r[ix.stock]), est: ix.est >= 0 ? angka(r[ix.est]) : sales};
+  }).filter(d => d.tipe && !/\bPO\b|PRE[- ]?ORDER/i.test(d.tipe) && (d.stock || d.est || d.sales));
+}
+
+function muat(buffer){
+  const wb = XLSX.read(buffer);
+  for (const nama of wb.SheetNames){
+    const rows = XLSX.utils.sheet_to_json(wb.Sheets[nama], {header:1, defval:''});
+    const hasil = bacaTransaksi(rows) || bacaBaris(rows);
+    if (hasil && hasil.length){
+      data = hasil; filterKode = 0; buka.clear();
+      isiPilihan('tsh','Semua TSH'); isiPilihan('toko','Semua Toko');
+      $('tsh').hidden = data.every(d => !d.tsh);
+      return tampil();
+    }
+  }
+  alert('Kolom tidak ditemukan. Pastikan ada header Type, Stock, dan bulan/Est.');
+}
+
+function isiPilihan(k, semua){
+  const list = [...new Set(data.map(d => d[k]))].sort();
+  $(k).innerHTML = `<option value="">${semua}</option>` + list.map(v => `<option value="${aman(v)}">${aman(v)}</option>`).join('');
+}
+
+function gabung(rows, kunci){
+  const m = new Map();
+  for (const d of rows){
+    const g = m.get(d[kunci]) || {nama:d[kunci], brand:d.brand, sales:0, stock:0, est:0};
+    g.sales += d.sales; g.stock += d.stock; g.est += d.est;
+    m.set(d[kunci], g);
+  }
+  return [...m.values()];
+}
+
+function banding(a,b){
+  const x = a[urut.k], y = b[urut.k];
+  return (typeof x === 'string' ? x.localeCompare(y) : (x === y ? 0 : x > y ? 1 : -1)) * urut.a;
+}
+
+function susun(){
+  const t = angka($('target').value) || 35, q = $('cari').value.toLowerCase();
+  const rows = data.filter(d => (!$('tsh').value || d.tsh === $('tsh').value) && (!$('toko').value || d.toko === $('toko').value) && d.tipe.toLowerCase().includes(q));
+  const semua = gabung(rows, 'tipe').map(d => hitung(d, t));
+  const tipe = semua.filter(d => !filterKode || d.kode === filterKode);
+  const brand = gabung(tipe, 'brand').map(d => hitung(d, t)).sort(banding);
+  brand.forEach(b => b.anak = tipe.filter(d => d.brand === b.nama).sort(banding));
+  return {semua, brand, cari:q};
+}
+
+const bulat = n => Math.round(n * 10) / 10;
+const teksDos = d => d.dos === Infinity ? '∞' : Math.round(d.dos);
+const sel = d => `<td>${bulat(d.sales)}</td><td>${d.stock}</td><td>${bulat(d.est)}</td><td>${teksDos(d)}</td><td class="r${d.kode}">${LABEL[d.kode]}</td><td>${d.ideal}</td><td>${bulat(d.rotasi)}</td><td>${d.sim}</td>`;
+
+function tampil(){
+  const {semua, brand, cari} = susun();
+  $('cards').innerHTML = [1,2,3].map(k => {
+    const s = semua.filter(d => d.kode === k), p = semua.length ? Math.round(s.length / semua.length * 100) : 0;
+    const qty = Math.abs(s.reduce((n,d) => n + d.rotasi, 0));
+    return `<div class="card ${filterKode===k?'on':''}" data-k="${k}"><div class="donut" style="background:conic-gradient(${WARNA[k]} ${p}%,#e5eeee 0)"><span>${p}%</span></div>
+      <div><small>${LABEL[k]}</small><b>${s.length} SKU</b><small>${k===3?'Rotasi keluar':'Perlu kirim'}: ${bulat(qty)} unit</small></div></div>`;
+  }).join('');
+  $('head').innerHTML = '<tr>' + KOLOM.map(([k,n]) => `<th data-k="${k}">${n}${urut.k===k ? (urut.a>0?' ▲':' ▼') : ''}</th>`).join('') + '</tr>';
+  $('body').innerHTML = brand.map(b => {
+    const terbuka = cari || buka.has(b.nama);
+    return `<tr class="brand" data-b="${aman(b.nama)}"><td class="l">${terbuka?'▼':'▶'} ${aman(b.nama)} (${b.anak.length})</td>${sel(b)}</tr>` +
+      (terbuka ? b.anak.map(d => `<tr><td class="l anak">${aman(d.nama)}</td>${sel(d)}</tr>`).join('') : '');
+  }).join('');
+  $('info').textContent = data.length ? `${brand.length} brand. Klik nama brand untuk melihat tipenya. ${data.keterangan || ''}` : $('info').textContent;
+}
+
+$('file').onchange = async e => { const f = e.target.files[0]; if (f) muat(await f.arrayBuffer()); e.target.value = ''; };
+['tsh','toko'].forEach(id => $(id).onchange = tampil);
+['cari','target'].forEach(id => $(id).oninput = tampil);
+$('cards').onclick = e => { const c = e.target.closest('.card'); if (!c) return; const k = +c.dataset.k; filterKode = filterKode === k ? 0 : k; tampil(); };
+$('body').onclick = e => { const r = e.target.closest('tr.brand'); if (!r) return; const b = r.dataset.b; buka.has(b) ? buka.delete(b) : buka.add(b); tampil(); };
+$('head').onclick = e => { const k = e.target.dataset.k; if (!k) return; urut = {k, a: urut.k === k ? -urut.a : 1}; tampil(); };
+$('export').onclick = () => {
+  const rows = susun().brand.flatMap(b => b.anak).map(d => ({Brand:d.brand, ...Object.fromEntries(KOLOM.map(([k,n]) => [k==='nama' ? 'Tipe' : n, k==='kode' ? LABEL[d.kode] : k==='dos' ? (d.dos === Infinity ? '-' : Math.round(d.dos)) : d[k]]))}));
+  if (!rows.length) return alert('Belum ada data.');
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rows), 'Stok');
+  XLSX.writeFile(wb, 'dashboard_stok.xlsx');
+};
+// Opsional: jika ada stok.xlsx di folder yang sama, otomatis dimuat
+fetch('stok.xlsx', {cache:'no-store'}).then(r => r.ok ? r.arrayBuffer() : null).then(b => { if (b && !data.length) muat(b); }).catch(() => {});
+</script>
+</body>
+</html>
